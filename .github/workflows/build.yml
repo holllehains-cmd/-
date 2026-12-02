@@ -19,8 +19,7 @@ jobs:
           javac -encoding UTF-8 --release 8 -cp "$AJAR" -d classes @sources.txt
           $BT/d8 --release --min-api 21 --lib "$AJAR" --output dex $(find classes -name '*.class')
           mv dex/classes.dex dex/classes4.dex
-      - name: Upload DEX
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: classes4-dex
           path: dex/classes4.dex
