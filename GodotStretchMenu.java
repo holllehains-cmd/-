@@ -27,18 +27,20 @@ public class GodotStretchMenu implements Application.ActivityLifecycleCallbacks 
     private float currentScale = 1.0f;
     private LinearLayout mPanel;
     private boolean mVisible = false;
+    private boolean isAttached = false;
 
     public static class Installer implements Application.ActivityLifecycleCallbacks {
         private final WeakHashMap<Activity, GodotStretchMenu> mInstalled = new WeakHashMap<>();
 
-        @Override public void onActivityCreated(Activity a, Bundle b) {
+        // ПЕРЕДЕЛАЛИ НА RESUMED, чтобы не крашить Godot
+        @Override public void onActivityResumed(Activity a) {
             if (mInstalled.containsKey(a)) return;
             GodotStretchMenu menu = new GodotStretchMenu();
             menu.attach(a);
             mInstalled.put(a, menu);
         }
+        @Override public void onActivityCreated(Activity a, Bundle b) {}
         @Override public void onActivityStarted(Activity a) {}
-        @Override public void onActivityResumed(Activity a) {}
         @Override public void onActivityPaused(Activity a) {}
         @Override public void onActivityStopped(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
@@ -47,6 +49,8 @@ public class GodotStretchMenu implements Application.ActivityLifecycleCallbacks 
 
     void attach(Activity a) {
         mActivity = a;
+        if (isAttached) return;
+
         a.getWindow().getDecorView().getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
             boolean done = false;
             @Override public void onGlobalLayout() {
@@ -55,12 +59,12 @@ public class GodotStretchMenu implements Application.ActivityLifecycleCallbacks 
                 mGameView = findGameView(root);
                 if (mGameView == null) return;
                 done = true;
+                isAttached = true;
                 buildOverlay(a, root);
             }
         });
     }
 
-    // Ищем Godot (GLSurfaceView или сам GodotView)
     View findGameView(ViewGroup root) {
         for (int i = 0; i < root.getChildCount(); i++) {
             View v = root.getChildAt(i);
