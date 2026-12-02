@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -20,25 +21,22 @@ import android.widget.TextView;
 
 import java.util.WeakHashMap;
 
-/**
- * Растяг: игре отдаётся окно другой пропорции, потом оно растягивается на весь экран.
- *  v > 0 : растяг по ширине (в 1 + v/100 раз)
- *  v < 0 : растяг по высоте (в 1 + |v|/100 раз)
- *  v = 0 : выкл
- * Значение можно менять в любой момент, оно применяется постоянно (каждые полсекунды).
- */
 final class StretchMenu implements Application.ActivityLifecycleCallbacks {
     private static final int LIMIT = 1000;
     private static final String OVERLAY_TAG = "stretchmod_overlay";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final WeakHashMap<Activity, Boolean> attached = new WeakHashMap<Activity, Boolean>();
+    private final WeakHashMap<Activity, Boolean> attached = new WeakHashMap<>();
     private final SharedPreferences prefs;
     private Activity current;
     private boolean looping;
     private TextView infoView;
     private String lastInfo = "";
     private int v;
+    
+    private float currentScaleX = 1f;
+    private float currentScaleY = 1f;
+    private View godotView = null;
 
     private StretchMenu(Application app) {
         prefs = app.getSharedPreferences("stretchmod", Context.MODE_PRIVATE);
@@ -59,33 +57,17 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         return x + "% - выше";
     }
 
-    /** Вид игры: сначала по имени класса UnityPlayer/Godot, иначе самый большой не-наш вид экрана. */
-    private static View findPlayer(Activity a) {
-        View c = a.findViewById(android.R.id.content);
-        if (!(c instanceof ViewGroup)) return null;
-        View found = findByName((ViewGroup) c);
-        if (found != null) return found;
-        ViewGroup g = (ViewGroup) c;
-        View best = null;
-        long bestArea = -1;
-        for (int i = 0; i < g.getChildCount(); i++) {
-            View ch = g.getChildAt(i);
-            if (OVERLAY_TAG.equals(ch.getTag())) continue;
-            long area = (long) ch.getWidth() * ch.getHeight();
-            if (area > bestArea) { bestArea = area; best = ch; }
-        }
-        return best;
-    }
-
-    private static View findByName(ViewGroup g) {
+    // Ищем именно GodotView (он наследуется от GLSurfaceView)
+    private static View findGodotView(ViewGroup g) {
         for (int i = 0; i < g.getChildCount(); i++) {
             View ch = g.getChildAt(i);
             if (OVERLAY_TAG.equals(ch.getTag())) continue;
             String name = ch.getClass().getName();
-            // ТУТ ДОБАВЛЕН ПОИСК GODOT И GL
-            if (name.contains("UnityPlayer") || name.contains("Godot") || name.contains("GL") || name.contains("Surface")) return ch;
+            if (name.contains("GodotView") || name.contains("GLSurfaceView")) {
+                return ch;
+            }
             if (ch instanceof ViewGroup) {
-                View r = findByName((ViewGroup) ch);
+                View r = findGodotView((ViewGroup) ch);
                 if (r != null) return r;
             }
         }
@@ -99,55 +81,65 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         if (infoView != null) infoView.setText(info);
     }
 
-    /** Ставим растяг заново каждый раз, чтобы игра не могла его сбросить. */
     private void apply(Activity a) {
-        View p = findPlayer(a);
-        if (p == null) { report("вид игры не найден"); return; }
-        if (!(p.getParent() instanceof ViewGroup)) { report("нет родителя у вида игры"); return; }
-        ViewGroup parent = (ViewGroup) p.getParent();
-        int cw = parent.getWidth(), ch = parent.getHeight();
-        if (cw <= 0 || ch <= 0) return;
-
-        float f = 1f + Math.abs(v) / 100f;
-        boolean horiz = v > 0, vert = v < 0;
-
-        int tw = ViewGroup.LayoutParams.MATCH_PARENT;
-        int th = ViewGroup.LayoutParams.MATCH_PARENT;
-        if (horiz) tw = Math.max(2, Math.round(cw / f));
-        if (vert) th = Math.max(2, Math.round(ch / f));
-
-        ViewGroup.LayoutParams lp = p.getLayoutParams();
-        boolean changed = false;
-        if (lp.width != tw || lp.height != th) {
-            lp.width = tw;
-            lp.height = th;
-            changed = true;
-        }
-        if (lp instanceof FrameLayout.LayoutParams) {
-            FrameLayout.LayoutParams fl = (FrameLayout.LayoutParams) lp;
-            if (fl.gravity != Gravity.CENTER) {
-                fl.gravity = Gravity.CENTER;
-                changed = true;
+        if (godotView == null) {
+            View root = a.findViewById(android.R.id.content);
+            if (root instanceof ViewGroup) {
+                godotView = findGodotView((ViewGroup) root);
+                if (godotView != null) {
+                    // Оборачиваем для перехвата тача
+                    wrapGodotView();
+                }
             }
         }
-        if (changed) {
-            p.setLayoutParams(lp);
-            p.requestLayout();
+        
+        if (godotView == null) { report("GodotView не найден"); return; }
+
+        float f = 1f + Math.abs(v) / 100f;
+        
+        // В Godot мы применяем визуальный масштаб (зум/растяг), 
+        // чтобы не сломать EGL-контекст
+        float targetSX = v > 0 ? f : 1f;
+        float targetSY = v < 0 ? f : 1f;
+
+        if (currentScaleX != targetSX || currentScaleY != targetSY) {
+            currentScaleX = targetSX;
+            currentScaleY = targetSY;
+            godotView.setScaleX(currentScaleX);
+            godotView.setScaleY(currentScaleY);
         }
 
-        float sx = horiz ? f : 1f;
-        float sy = vert ? f : 1f;
-        if (p.getScaleX() != sx) p.setScaleX(sx);
-        if (p.getScaleY() != sy) p.setScaleY(sy);
+        report("Godot: " + godotView.getWidth() + "x" + godotView.getHeight() + " | масштаб " + currentScaleX + "/" + currentScaleY);
+    }
 
-        report(p.getClass().getSimpleName() + " " + p.getWidth() + "x" + p.getHeight()
-                + " | родитель " + cw + "x" + ch + " | масштаб " + sx + "/" + sy + " | детей " + ((ViewGroup) p.getParent()).getChildCount());
+    // Перехватываем тач, чтобы координаты не съезжали при масштабировании
+    private void wrapGodotView() {
+        if (godotView.getParent() instanceof FrameLayout) return; // Уже обернут или это FrameLayout
+
+        ViewGroup parent = (ViewGroup) godotView.getParent();
+        int index = parent.indexOfChild(godotView);
+        ViewGroup.LayoutParams lp = godotView.getLayoutParams();
+        
+        parent.removeView(godotView);
+
+        FrameLayout wrapper = new FrameLayout(godotView.getContext()) {
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent event) {
+                // Корректируем координаты тача под масштаб
+                event.setLocation(event.getX() / currentScaleX, event.getY() / currentScaleY);
+                return super.dispatchTouchEvent(event);
+            }
+        };
+        wrapper.setLayoutParams(lp);
+        wrapper.addView(godotView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        
+        parent.addView(wrapper, index, lp);
     }
 
     private final Runnable applyTask = new Runnable() {
         @Override public void run() {
-            Activity a = current;
-            if (a != null) apply(a);
+            if (current != null) apply(current);
         }
     };
 
@@ -158,8 +150,7 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            Activity a = current;
-            if (a != null) apply(a);
+            if (current != null) apply(current);
             handler.postDelayed(this, 500);
         }
     };
@@ -183,7 +174,6 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         b.setAllCaps(false);
         b.setTextSize(12);
         b.setMinWidth(0);
-        b.setMinimumWidth(0);
         b.setPadding(0, 0, 0, 0);
         return b;
     }
@@ -200,7 +190,7 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         panel.setVisibility(View.GONE);
 
         TextView title = new TextView(a);
-        title.setText("Растяг");
+        title.setText("Растяг (Godot Safe)");
         title.setTextColor(0xFFFFFFFF);
         title.setTextSize(16);
         panel.addView(title);
@@ -243,23 +233,15 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button minus = smallButton(a, "−10");
-        minus.setTag(Integer.valueOf(-10));
-        minus.setOnClickListener(stepper);
+        minus.setTag(-10); minus.setOnClickListener(stepper);
         Button plus = smallButton(a, "+10");
-        plus.setTag(Integer.valueOf(10));
-        plus.setOnClickListener(stepper);
+        plus.setTag(10); plus.setOnClickListener(stepper);
         Button reset = smallButton(a, "Сброс");
-        reset.setTag(Integer.valueOf(0));
-        reset.setOnClickListener(stepper);
+        reset.setTag(0); reset.setOnClickListener(stepper);
         Button close = smallButton(a, "Скрыть");
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) { panel.setVisibility(View.GONE); }
-        });
+        close.setOnClickListener(v -> panel.setVisibility(View.GONE));
         Button[] all = new Button[] { minus, plus, reset, close };
-        for (int i = 0; i < all.length; i++) {
-            row.addView(all[i], new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
+        for (Button b : all) row.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         panel.addView(row);
 
         TextView info = new TextView(a);
@@ -269,8 +251,7 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         panel.addView(info);
         infoView = info;
 
-        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(
-                dp(d, 300), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        FrameLayout.LayoutParams pl = new FrameLayout.LayoutParams(dp(d, 300), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
         pl.setMargins(dp(d, 8), dp(d, 60), 0, 0);
         root.addView(panel, pl);
 
@@ -279,29 +260,17 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         fab.setTextColor(0xFFFFFFFF);
         fab.setPadding(0, 0, 0, 0);
         fab.setBackground(round(0x99000000, 22 * d));
-        fab.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-            }
-        });
-        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(
-                dp(d, 44), dp(d, 44), Gravity.TOP | Gravity.START);
+        fab.setOnClickListener(v -> panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        FrameLayout.LayoutParams fl = new FrameLayout.LayoutParams(dp(d, 44), dp(d, 44), Gravity.TOP | Gravity.START);
         fl.setMargins(dp(d, 8), dp(d, 8), 0, 0);
         root.addView(fab, fl);
 
-        a.addContentView(root, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View content = a.findViewById(android.R.id.content);
-        if (content != null) {
-            content.getViewTreeObserver().addOnGlobalLayoutListener(
-                    new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
-                        @Override public void onGlobalLayout() { scheduleApply(0); }
-                    });
-        }
+        a.addContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     @Override public void onActivityResumed(Activity a) {
         current = a;
+        godotView = null; // Сбрасываем кеш при возврате в игру
         if (!attached.containsKey(a)) {
             attached.put(a, Boolean.TRUE);
             try { attach(a); } catch (Throwable t) { Log.e("StretchMod", "attach failed", t); }
@@ -310,8 +279,7 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
             looping = true;
             handler.postDelayed(tick, 500);
         }
-        long[] delays = new long[] { 0, 300, 1000, 2500 };
-        for (int i = 0; i < delays.length; i++) handler.postDelayed(applyTask, delays[i]);
+        for (long d : new long[]{0, 300, 1000}) handler.postDelayed(applyTask, d);
     }
     @Override public void onActivityDestroyed(Activity a) { if (current == a) current = null; }
     @Override public void onActivityPaused(Activity a) { }
