@@ -1,0 +1,26 @@
+name: build-dex
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Build dex
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          AJAR=$(ls $ANDROID_HOME/platforms/*/android.jar | sort -V | tail -1)
+          mkdir -p classes dex
+          find . -name "*.java" > sources.txt
+          javac -encoding UTF-8 --release 8 -cp "$AJAR" -d classes @sources.txt
+          $BT/d8 --release --min-api 21 --lib "$AJAR" --output dex $(find classes -name '*.class')
+          mv dex/classes.dex dex/classes4.dex
+      - name: Upload DEX
+        uses: actions/upload-artifact@v4
+        with:
+          name: classes4-dex
+          path: dex/classes4.dex
