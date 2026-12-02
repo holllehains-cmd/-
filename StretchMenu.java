@@ -20,6 +20,13 @@ import android.widget.TextView;
 
 import java.util.WeakHashMap;
 
+/**
+ * Растяг: игре отдаётся окно другой пропорции, потом оно растягивается на весь экран.
+ *  v > 0 : растяг по ширине (в 1 + v/100 раз)
+ *  v < 0 : растяг по высоте (в 1 + |v|/100 раз)
+ *  v = 0 : выкл
+ * Значение можно менять в любой момент, оно применяется постоянно (каждые полсекунды).
+ */
 final class StretchMenu implements Application.ActivityLifecycleCallbacks {
     private static final int LIMIT = 1000;
     private static final String OVERLAY_TAG = "stretchmod_overlay";
@@ -52,7 +59,7 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
         return x + "% - выше";
     }
 
-    /** Вид игры: сначала по имени класса (Godot), иначе самый большой не-наш вид экрана. */
+    /** Вид игры: сначала по имени класса UnityPlayer/Godot, иначе самый большой не-наш вид экрана. */
     private static View findPlayer(Activity a) {
         View c = a.findViewById(android.R.id.content);
         if (!(c instanceof ViewGroup)) return null;
@@ -75,10 +82,8 @@ final class StretchMenu implements Application.ActivityLifecycleCallbacks {
             View ch = g.getChildAt(i);
             if (OVERLAY_TAG.equals(ch.getTag())) continue;
             String name = ch.getClass().getName();
-            // Ищем Godot вместо UnityPlayer
-            if (name.contains("Godot") || name.contains("GL") || name.contains("Surface")) {
-                return ch;
-            }
+            // ТУТ ДОБАВЛЕН ПОИСК GODOT И GL
+            if (name.contains("UnityPlayer") || name.contains("Godot") || name.contains("GL") || name.contains("Surface")) return ch;
             if (ch instanceof ViewGroup) {
                 View r = findByName((ViewGroup) ch);
                 if (r != null) return r;
