@@ -7,17 +7,16 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 
-/** Запускается системой до старта игры (через <provider> в манифесте). */
-public class StretchProvider extends ContentProvider {
+public class GodotStretchProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         try {
             Context c = getContext();
             if (c != null && c.getApplicationContext() instanceof Application) {
-                StretchMenu.install((Application) c.getApplicationContext());
+                Application app = (Application) c.getApplicationContext();
+                app.registerActivityLifecycleCallbacks(new GodotStretchMenu.Installer());
             }
-        } catch (Throwable ignored) {
-        }
+        } catch (Throwable ignored) {}
         return true;
     }
 
